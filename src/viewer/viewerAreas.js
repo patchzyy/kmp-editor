@@ -4,6 +4,8 @@ const { ModelBuilder } = require("../util/modelBuilder.js")
 const { Vec3 } = require("../math/vec3.js")
 const { Mat4 } = require("../math/mat4.js")
 const { Geometry } = require("../math/geometry.js")
+const { GravityFlowRenderer } = require("./gravityFlowRenderer.js")
+const Gravity = require("../util/gravityField.js")
 
 
 class ViewerAreas extends PointViewer
@@ -22,20 +24,14 @@ class ViewerAreas extends PointViewer
             .calculateNormals()
             .makeModel(viewer.gl)
 
+        // Ellipsoid centered at local (0, 5000 sy, 0) with radii 5000 (sx, sy, sz)
         this.modelAreaSphere = new ModelBuilder()
-            .addSphere(5000, 5000, -10000, -5000, -5000, 0, 16)
+            .addSphere(5000, 5000, -10000, -5000, -5000, 0, 12)
             .calculateNormals()
             .makeModel(viewer.gl)
 
-        this.modelGravityFlow = new ModelBuilder()
-            .addCylinder(-250, -250, -10000, 250, 250, 0, 16)
-            .calculateNormals()
-            .makeModel(viewer.gl)
-
-        this.modelGravityFlowArrow = new ModelBuilder()
-            .addCone(-500, -500, -9000, 500, 500, -12500, 16)
-            .calculateNormals()
-            .makeModel(viewer.gl)
+        this.gravityFlow = new GravityFlowRenderer(viewer.gl)
+        this.gravityAnimFrame = null
 	}
 
 
@@ -98,26 +94,43 @@ class ViewerAreas extends PointViewer
 		]
 		panel.addSelectionDropdown(selectionGroup, "Type", selectedPoints.map(p => p.type), typeOptions, enabled, multiedit, (x, i) => {
             this.window.setNotSaved()
-            selectedPoints[i].type = Number(x)
-            if (Number(x) === 11)
-            {
-                if (selectedPoints[i].enemyIndex === 0xff)
-                    selectedPoints[i].enemyIndex = (Number(selectedPoints[i].shape) === 1 ? 1 : 0)
-                if (selectedPoints[i].setting1 == 0)
-                    selectedPoints[i].setting1 = 1300
-                if (selectedPoints[i].setting2 == 0)
-                    selectedPoints[i].setting2 = 8
-            }
-            this.refresh()
+            // Switching to/from Gravity Field initializes/clears its mode and volume bytes
+            Gravity.setAreaType(selectedPoints[i], x)
+            if (i == selectedPoints.length - 1)
+                this.refresh()
         })
-		
-        let shapeOptions =
-		[
-			{ str: "Box", value: 0 },
-			{ str: "Cylinder", value: 1 },
-		]
-		panel.addSelectionDropdown(selectionGroup, "Shape", selectedPoints.map(p => p.shape), shapeOptions, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].shape = Number(x); this.refresh() })
-		
+
+        let selectionType = (enabled && selectedPoints.every(p => Number(p.type) === Number(selectedPoints[0].type)) ? Number(selectedPoints[0].type) : -1)
+
+        if (selectionType == Gravity.GRAVITY_AREA_TYPE)
+        {
+            // Gravity Field: the volume shape replaces the native shape (which is kept as 0/1 for vanilla).
+            // Path gates have no volume shape (enemyIndex is their next gate link).
+            if (!selectedPoints.some(p => Gravity.isGravityPathGate(p)))
+            {
+                panel.addSelectionDropdown(selectionGroup, "Volume Shape", selectedPoints.map(p => Gravity.getGravityVolumeSelection(p)), Gravity.gravityVolumeOptions, enabled, multiedit, (x, i) => {
+                    this.window.setNotSaved()
+                    Gravity.setGravityVolume(selectedPoints[i], x)
+                    if (i == selectedPoints.length - 1)
+                        this.refresh()
+                })
+            }
+        }
+        else
+        {
+            let shapeOptions =
+            [
+                { str: "Box", value: 0 },
+                { str: "Cylinder", value: 1 },
+            ]
+            panel.addSelectionDropdown(selectionGroup, "Shape", selectedPoints.map(p => p.shape), shapeOptions, enabled, multiedit, (x, i) => {
+                this.window.setNotSaved()
+                Gravity.setAreaShape(selectedPoints[i], x)
+                if (i == selectedPoints.length - 1)
+                    this.refresh()
+            })
+        }
+
 		panel.addSelectionNumericInput(selectionGroup,       "X", -1000000, 1000000, selectedPoints.map(p =>  p.pos.x),       null, 100.0, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].pos.x = x })
 		panel.addSelectionNumericInput(selectionGroup,       "Y", -1000000, 1000000, selectedPoints.map(p => -p.pos.z),       null, 100.0, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].pos.z = -x })
 		panel.addSelectionNumericInput(selectionGroup,       "Z", -1000000, 1000000, selectedPoints.map(p => -p.pos.y),       null, 100.0, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].pos.y = -x })
@@ -128,8 +141,6 @@ class ViewerAreas extends PointViewer
 		panel.addSelectionNumericInput(selectionGroup, "Scale Y", -1000000, 1000000, selectedPoints.map(p =>  p.scale.y),     null, 0.1, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].scale.y = x })
 		panel.addSelectionNumericInput(selectionGroup, "Scale Z", -1000000, 1000000, selectedPoints.map(p =>  p.scale.z),     null, 0.1, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].scale.z = x })
         panel.addSelectionNumericInput(selectionGroup, "Priority", 0, 0xff, selectedPoints.map(p => p.priority), 1.0, 1.0, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].priority = x })
-		
-        let selectionType = (enabled && selectedPoints.every(p => Number(p.type) === Number(selectedPoints[0].type)) ? Number(selectedPoints[0].type) : -1)
 
 		switch (selectionType)
 		{
@@ -203,39 +214,130 @@ class ViewerAreas extends PointViewer
 				}
 				break
 
-            case 11:
-                panel.addText(selectionGroup, "Direction: local +Y (top) to -Y (bottom). Use Rot. X/Y/Z to aim it.")
-                let gravityShapeOptions =
-                [
-                    { str: "Box", value: 0 },
-                    { str: "Cylinder", value: 1 },
-                    { str: "Sphere", value: 2 },
-                ]
-                panel.addSelectionDropdown(
-                    selectionGroup,
-                    "Volume Shape",
-                    selectedPoints.map(p => {
-                        const shape = Number(p.enemyIndex)
-                        if (shape === 0 || shape === 1 || shape === 2)
-                            return shape
-                        return Number(p.shape) === 1 ? 1 : 0
-                    }),
-                    gravityShapeOptions,
-                    enabled,
-                    multiedit,
-                    (x, i) => {
-                        this.window.setNotSaved()
-                        const volumeShape = Number(x)
-                        selectedPoints[i].enemyIndex = volumeShape
-                        // Keep KMP's native shape field valid (0/1) for compatibility.
-                        selectedPoints[i].shape = (volumeShape === 0 ? 0 : 1)
+            case Gravity.GRAVITY_AREA_TYPE:
+            {
+                // routeIndex holds the field mode here, NOT a route reference
+                panel.addSelectionDropdown(selectionGroup, "Field Mode", selectedPoints.map(p => Gravity.getGravityModeSelection(p)), Gravity.gravityModeOptions, enabled, multiedit, (x, i) => {
+                    this.window.setNotSaved()
+                    // Entering/leaving path mode resets enemyIndex (next gate link <-> volume shape)
+                    Gravity.setGravityMode(selectedPoints[i], x)
+                    if (i == selectedPoints.length - 1)
                         this.refresh()
-                    }
-                )
-                panel.addSelectionNumericInput(selectionGroup, "Strength x1000", 0, 0xffff, selectedPoints.map(p => p.setting1), 1.0, 1.0, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].setting1 = x })
-                panel.addSelectionNumericInput(selectionGroup, "Blend Frames", 0, 0xffff, selectedPoints.map(p => p.setting2), 1.0, 1.0, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].setting2 = x })
+                })
+
+                let modes = selectedPoints.map(p => Gravity.getGravityMode(p))
+                let modeHelp = (modes.every(m => m === modes[0]) ? Gravity.gravityModeHelp[modes[0]] : "Multiple field modes selected.")
+                panel.addText(selectionGroup, "<em>" + modeHelp + "</em>")
+
+                if (selectedPoints.every(p => Gravity.isGravityPathGate(p)))
+                    this.addGravityPathControls(panel, selectionGroup, selectedPoints, multiedit)
+
+                let strengthHint = null
+                const strengthHintText = () =>
+                {
+                    let percents = selectedPoints.map(p => Gravity.getGravityStrengthPercent(p))
+                    if (!percents.every(p => p === percents[0]))
+                        return "= (mixed) of normal gravity"
+
+                    return "= " + (Math.round(percents[0] * 10) / 10) + "% of normal gravity" + (selectedPoints.every(p => Number(p.setting1) === 0) ? " (0 = normal)" : "")
+                }
+
+                panel.addSelectionNumericInput(selectionGroup, "Strength (x1000, 1300 = normal)", 0, 0xffff, selectedPoints.map(p => p.setting1), 1.0, 10.0, enabled, multiedit, (x, i) => {
+                    this.window.setNotSaved()
+                    selectedPoints[i].setting1 = x
+                    if (strengthHint != null)
+                        strengthHint.innerHTML = strengthHintText()
+                })
+                strengthHint = panel.addText(selectionGroup, strengthHintText()) || null
+
+                panel.addSelectionNumericInput(selectionGroup, "Transition Frames (0 = 10)", 0, 0xffff, selectedPoints.map(p => p.setting2), 1.0, 1.0, enabled, multiedit, (x, i) => { this.window.setNotSaved(); selectedPoints[i].setting2 = x })
+
+                // Path gates show the chain's effective value (the whole chain is one field)
+                let nodes = this.data.areaPoints.nodes
+                let resets = selectedPoints.map(p => Gravity.isGravityPathGate(p) ? Gravity.getGravityChainReset(nodes, nodes.indexOf(p)) : Gravity.getGravityReset(p))
+                panel.addSelectionDropdown(selectionGroup, "Gravity Resets", resets, Gravity.gravityResetOptions, enabled, multiedit, (x, i) => {
+                    this.window.setNotSaved()
+                    Gravity.setGravityReset(nodes, selectedPoints[i], x)
+                    if (i == selectedPoints.length - 1)
+                        this.refreshPanels()
+                })
+                let resetHelp = (resets.every(r => r === resets[0]) ? Gravity.gravityResetHelp[resets[0] ? 1 : 0] : "Mixed reset behaviours selected.")
+                panel.addText(selectionGroup, "<em>" + resetHelp + (selectedPoints.some(p => Gravity.isGravityPathGate(p)) ? " Applies to the whole chain." : "") + "</em>")
+
+                let cameras = selectedPoints.map(p => Gravity.isGravityPathGate(p) ? Gravity.getGravityChainCamera(nodes, nodes.indexOf(p)) : Gravity.getGravityCamera(p))
+                panel.addSelectionDropdown(selectionGroup, "Camera", cameras, Gravity.gravityCameraOptions, enabled, multiedit, (x, i) => {
+                    this.window.setNotSaved()
+                    Gravity.setGravityCamera(nodes, selectedPoints[i], x)
+                    if (i == selectedPoints.length - 1)
+                        this.refreshPanels()
+                })
+                let cameraHelp = (cameras.every(c => c === cameras[0]) ? Gravity.gravityCameraHelp[cameras[0] ? 1 : 0] : "Mixed camera behaviours selected.")
+                panel.addText(selectionGroup, "<em>" + cameraHelp + (selectedPoints.some(p => Gravity.isGravityPathGate(p)) ? " Applies to the whole chain." : "") + "</em>")
+                panel.addText(selectionGroup, "<em>Higher Priority wins where gravity zones overlap.</em>")
                 break
+            }
 		}
+    }
+
+
+    // Path gates: "Next Gate" link and "Extend Chain"
+    addGravityPathControls(panel, selectionGroup, selectedPoints, multiedit)
+    {
+        let nodes = this.data.areaPoints.nodes
+        let selectedIndices = selectedPoints.map(p => nodes.indexOf(p))
+
+        let nextOptions = [{ str: "None (end of chain)", value: Gravity.GRAVITY_PATH_END }]
+        for (let i = 0; i < nodes.length; i++)
+        {
+            // A gate can't link to itself
+            if (Gravity.isGravityPathGate(nodes[i]) && !(selectedIndices.length == 1 && selectedIndices[0] == i))
+                nextOptions.push({ str: "AREA " + i + " (0x" + i.toString(16) + ")", value: i })
+        }
+
+        let nextValues = selectedIndices.map(i => { let next = Gravity.getGravityPathNextIndex(nodes, i); return (next >= 0 ? next : Gravity.GRAVITY_PATH_END) })
+        panel.addSelectionDropdown(selectionGroup, "Next Gate", nextValues, nextOptions, true, multiedit, (x, i) => {
+            this.window.setNotSaved()
+            Gravity.setGravityPathNext(nodes, selectedPoints[i], x)
+            if (i == selectedPoints.length - 1)
+                this.refreshPanels()
+        })
+
+        let brokenLinks = selectedPoints.filter((p, k) => Number(p.enemyIndex) !== Gravity.GRAVITY_PATH_END && nextValues[k] === Gravity.GRAVITY_PATH_END)
+        if (brokenLinks.length > 0)
+            panel.addText(selectionGroup, "<em>Next Gate points to an AREA that isn't a path gate; the chain ends here.</em>")
+
+        if (!multiedit)
+            panel.addButton(selectionGroup, "Extend Chain", () => this.extendGravityPathChain())
+    }
+
+
+    // Adds a gate after the selected path gate (inserting it if the gate already had a next gate)
+    extendGravityPathChain()
+    {
+        let selectedPoints = this.data.areaPoints.nodes.filter(p => p.selected)
+        if (selectedPoints.length != 1 || !Gravity.isGravityPathGate(selectedPoints[0]))
+            return
+
+        if (this.data.areaPoints.nodes.length >= this.data.areaPoints.maxNodes)
+        {
+            alert("KMP error!\n\nMaximum number of points surpassed (" + this.data.areaPoints.maxNodes + ")")
+            return
+        }
+
+        let newPoint = Gravity.extendGravityPathChain(this.data.areaPoints, selectedPoints[0])
+        if (newPoint == null)
+            return
+
+        for (let point of this.data.areaPoints.nodes)
+            point.selected = false
+
+        newPoint.hidden = false
+        newPoint.selected = true
+        newPoint.moveOrigin = newPoint.pos
+
+        this.refresh()
+        this.window.setNotSaved()
+        this.window.setUndoPoint()
     }
 
 
@@ -245,34 +347,33 @@ class ViewerAreas extends PointViewer
 		
 		for (let point of this.data.areaPoints.nodes)
 		{
-            let gravityVolumeShape = (Number(point.type) === 11 ? Number(point.enemyIndex) : -1)
-            let areaModel = this.modelAreaBox
-            if (gravityVolumeShape === 2)
-                areaModel = this.modelAreaSphere
-            else
-                areaModel = (Number(point.shape) === 1 ? this.modelAreaCylinder : this.modelAreaBox)
+            let areaModel = (Number(point.shape) === 1 ? this.modelAreaCylinder : this.modelAreaBox)
+            if (Gravity.isGravityArea(point))
+            {
+                switch (Gravity.getGravityVolume(point))
+                {
+                    case Gravity.GravityVolume.Box: areaModel = this.modelAreaBox; break
+                    case Gravity.GravityVolume.Cylinder: areaModel = this.modelAreaCylinder; break
+                    case Gravity.GravityVolume.Sphere: areaModel = this.modelAreaSphere; break
+                }
+            }
 
             point.rendererArea = new GfxNodeRendererTransform()
 				.attach(this.scene.root)
 				.setModel(areaModel)
 				.setMaterial(this.viewer.material)
-
-            point.rendererGravityFlow = new GfxNodeRendererTransform()
-                .attach(this.sceneAfter.root)
-                .setModel(this.modelGravityFlow)
-                .setMaterial(this.viewer.materialUnshaded)
-
-            point.rendererGravityFlowArrow = new GfxNodeRendererTransform()
-                .attach(this.sceneAfter.root)
-                .setModel(this.modelGravityFlowArrow)
-                .setMaterial(this.viewer.materialUnshaded)
 				
             this.renderers.push(point.rendererArea)
-            this.renderers.push(point.rendererGravityFlow)
-            this.renderers.push(point.rendererGravityFlowArrow)
 		}
-		
+
 		this.refreshPanels()
+	}
+
+
+	destroy()
+	{
+		super.destroy()
+		this.stopGravityAnimation()
 	}
 
 
@@ -320,13 +421,199 @@ class ViewerAreas extends PointViewer
 	}
 
 
+	// AREA model space -> world space matrix (row-vector convention, same as the drawn volume)
+	getAreaMatrix(point)
+	{
+		return Mat4.scale(point.scale.x, point.scale.z, point.scale.y)
+			.mul(Mat4.rotation(new Vec3(0, 0, 1), 90 * Math.PI / 180))
+			.mul(this.getAreaDirectionMatrix(point))
+	}
+
+
+	getAreaDirectionMatrix(point)
+	{
+		// Rotation shared with the gravity path gate frames
+		return Gravity.getAreaRotationMatrix(point)
+			.mul(Mat4.translation(point.pos.x, point.pos.y, point.pos.z))
+	}
+
+
+	isGravityFlowVisible(point)
+	{
+		return this.viewer.cfg.enableGravityFieldRender !== false && Gravity.isGravityArea(point) && !this.isPointHidden(point)
+	}
+
+
+	// Builds this frame's world-space gravity guide lines: the volume outline plus an outline
+	// that sweeps through the volume along gravity
+	updateGravityFlowLines(timeSeconds)
+	{
+		let nodes = this.data.areaPoints.nodes
+		let gravityPoints = nodes.filter(p => this.isGravityFlowVisible(p))
+		if (gravityPoints.length == 0)
+			return 0
+
+		const modeColors =
+		[
+			[0.3, 0.8, 1.0],   // parallel
+			[0.4, 1.0, 0.55],  // point attract
+			[1.0, 0.5, 0.85],  // point repel
+			[0.4, 1.0, 0.55],  // axis attract
+			[1.0, 0.5, 0.85],  // axis repel
+			[0.72, 0.62, 1.0], // path (gate chain)
+		]
+
+		// Sweep progress in [0, 1]; sweeps faster for stronger fields (normal gravity = one sweep every 2.4 s)
+		const sweepPhase = (strength) =>
+		{
+			let strengthRatio = Math.max(0.1, Math.min(10, strength / Gravity.GRAVITY_NORMAL_STRENGTH))
+			let period = 2.4 / Math.sqrt(strengthRatio)
+			return (timeSeconds / period) % 1
+		}
+
+		let lines = []
+		for (let point of gravityPoints)
+		{
+			// Path gates are drawn per chain below
+			if (Gravity.isGravityPathGate(point))
+				continue
+
+			let m = this.getAreaMatrix(point).m
+			const toWorld = (local) =>
+			{
+				let v = Gravity.gravityLocalToModel(local)
+				return new Vec3(
+					v.x * m[0][0] + v.y * m[1][0] + v.z * m[2][0] + m[3][0],
+					v.x * m[0][1] + v.y * m[1][1] + v.z * m[2][1] + m[3][1],
+					v.x * m[0][2] + v.y * m[1][2] + v.z * m[2][2] + m[3][2])
+			}
+
+			let color = modeColors[Gravity.getGravityMode(point)]
+			let selected = (point.selected ? 1 : 0)
+
+			let outlineColor = [color[0], color[1], color[2], 0.45 + 0.4 * selected]
+			for (let [a, b] of Gravity.buildGravityVolumeOutline(point))
+				lines.push({ start: toWorld(a), end: toWorld(b), width: 1.5 + 0.5 * selected, color: outlineColor })
+
+			let t = sweepPhase(Gravity.getGravityStrength(point))
+			// Fade in/out at both ends of the sweep
+			let fade = Math.sin(Math.PI * t)
+			let pulseColor = [
+				color[0] + (1 - color[0]) * 0.35,
+				color[1] + (1 - color[1]) * 0.35,
+				color[2] + (1 - color[2]) * 0.35,
+				(0.55 + 0.3 * selected) * fade]
+
+			for (let [a, b] of Gravity.buildGravityPulse(point, t))
+				lines.push({ start: toWorld(a), end: toWorld(b), width: 2, color: pulseColor })
+		}
+
+		// Path gates: gate rectangles with a forward chevron, faint loft edges between linked gates,
+		// and one sheet per chain sweeping from the top of the gates to their bottom (game space -> world)
+		let pathColor = modeColors[Gravity.GravityMode.Path]
+		let pathGuide = Gravity.buildGravityPathGuide(nodes, {
+			isVisible: (i) => this.isGravityFlowVisible(nodes[i]),
+			sweepPhase: (chain) => sweepPhase(chain.reduce((sum, i) => sum + Gravity.getGravityStrength(nodes[i]), 0) / chain.length),
+		})
+
+		for (let group of pathGuide)
+		{
+			let selected = (group.indices.some(i => nodes[i].selected) ? 1 : 0)
+			let width = 1.5 + 0.5 * selected
+			let color = [pathColor[0], pathColor[1], pathColor[2], 0.45 + 0.4 * selected]
+
+			if (group.kind == "loft")
+			{
+				width = 1
+				color = [pathColor[0], pathColor[1], pathColor[2], 0.25 + 0.25 * selected]
+			}
+			else if (group.kind == "sweep")
+			{
+				width = 1.5
+				color = [
+					pathColor[0] + (1 - pathColor[0]) * 0.35,
+					pathColor[1] + (1 - pathColor[1]) * 0.35,
+					pathColor[2] + (1 - pathColor[2]) * 0.35,
+					(0.55 + 0.3 * selected) * Math.sin(Math.PI * group.tau)]
+			}
+
+			for (let [a, b] of group.segments)
+				lines.push({ start: Gravity.gameToEditor(a), end: Gravity.gameToEditor(b), width, color })
+		}
+
+		this.gravityFlow.setLines(lines)
+		return gravityPoints.length
+	}
+
+
+	drawGravityFlow()
+	{
+		let count = this.updateGravityFlowLines((performance.now() / 1000) % 3600)
+		if (count == 0)
+		{
+			this.stopGravityAnimation()
+			return
+		}
+
+		let camera = this.viewer.getCurrentCamera()
+		let cameraPos = this.viewer.getCurrentCameraPosition()
+		let viewDir = this.viewer.cameraFocus.sub(cameraPos)
+		viewDir = (viewDir.magn() > 0.0001 ? viewDir.normalize() : new Vec3(0, 0, 1))
+		let ortho = !!this.viewer.cfg.useOrthoProjection
+
+		this.gravityFlow.draw({
+			view: camera.view,
+			projection: camera.projection,
+			pos: cameraPos,
+			viewDir,
+			ortho,
+			// World units per screen pixel (perspective: at unit distance; matches Viewer.render projections)
+			pixelWorld: (ortho ?
+				this.viewer.cameraDist / 500 :
+				2 * Math.tan(30 * Math.PI / 180) / Math.max(1, this.viewer.height)),
+		})
+
+		this.scheduleGravityAnimation()
+	}
+
+
+	// Keep re-rendering while animated gravity guides are on screen; stops by itself otherwise
+	scheduleGravityAnimation()
+	{
+		if (this.gravityAnimFrame != null)
+			return
+
+		const raf = globalThis.requestAnimationFrame
+		if (typeof raf !== "function")
+			return
+
+		this.gravityAnimFrame = raf(() =>
+		{
+			this.gravityAnimFrame = null
+			if (this.viewer.currentSubviewer === this)
+				this.viewer.render()
+		})
+	}
+
+
+	stopGravityAnimation()
+	{
+		if (this.gravityAnimFrame == null)
+			return
+
+		if (typeof globalThis.cancelAnimationFrame === "function")
+			globalThis.cancelAnimationFrame(this.gravityAnimFrame)
+
+		this.gravityAnimFrame = null
+	}
+
+
 	drawAfterModel()
 	{
 		for (let point of this.data.areaPoints.nodes)
 		{
 			let pointHidden = this.isPointHidden(point)
 			let scale = (this.hoveringOverPoint == point ? 1.5 : 1) * this.viewer.getElementScale(point.pos)
-            let time = Date.now() * 0.004
 			
 			point.renderer
 				.setTranslation(point.pos)
@@ -344,23 +631,7 @@ class ViewerAreas extends PointViewer
 				.setDiffuseColor([1, 0.5, 0, 1])
 				
             let pointScale = Mat4.scale(scale, scale / 1.5, scale / 1.5)
-            let areaScale = 
-				Mat4.scale(point.scale.x, point.scale.z, point.scale.y)
-				.mul(Mat4.rotation(new Vec3(0, 0, 1), 90 * Math.PI / 180))
-			let matrixDirection =
-				Mat4.rotation(new Vec3(0, 0, 1), 90 * Math.PI / 180)
-				.mul(Mat4.rotation(new Vec3(1, 0, 0), point.rotation.x * Math.PI / 180))
-				.mul(Mat4.rotation(new Vec3(0, 0, 1), -point.rotation.y * Math.PI / 180))
-				.mul(Mat4.rotation(new Vec3(0, 1, 0), -point.rotation.z * Math.PI / 180))
-				.mul(Mat4.translation(point.pos.x, point.pos.y, point.pos.z))
-
-            // Keep gravity guide thickness stable regardless AREA dimensions.
-            let safeScaleX = Math.max(0.0001, Math.abs(point.scale.x))
-            let safeScaleY = Math.max(0.0001, Math.abs(point.scale.z))
-            let gravityFlowMatrix =
-                Mat4.scale(0.16 / safeScaleX, 0.16 / safeScaleY, 1.0)
-                .mul(areaScale)
-                .mul(matrixDirection)
+			let matrixDirection = this.getAreaDirectionMatrix(point)
 				
 			point.rendererDirection
 				.setCustomMatrix(pointScale.mul(matrixDirection))
@@ -378,21 +649,13 @@ class ViewerAreas extends PointViewer
 				.setEnabled(!pointHidden && this.viewer.cfg.enableRotationRender)
 
             point.rendererArea
-                .setCustomMatrix(areaScale.mul(matrixDirection))
-                .setDiffuseColor([1, 0.7, 0, 0.5])
+                .setCustomMatrix(this.getAreaMatrix(point))
+                .setDiffuseColor(Gravity.isGravityArea(point) ? [0.35, 0.6, 1, 0.3] : [1, 0.7, 0, 0.5])
                 .setEnabled(!pointHidden && point.isRendered)
-
-            point.rendererGravityFlow
-                .setCustomMatrix(gravityFlowMatrix)
-                .setDiffuseColor([0.2, 0.9, 1.0, 1.0])
-                .setEnabled(!pointHidden && Number(point.type) === 11 && this.viewer.cfg.enableGravityFieldRender !== false)
-
-            const arrowPulse = 0.7 + 0.3 * Math.sin(time)
-            point.rendererGravityFlowArrow
-                .setCustomMatrix(Mat4.translation(0, 0, -1000 * arrowPulse).mul(gravityFlowMatrix))
-                .setDiffuseColor([0.0, 0.7, 1.0, 1.0])
-                .setEnabled(!pointHidden && Number(point.type) === 11 && this.viewer.cfg.enableGravityFieldRender !== false)
 		}
+
+		// Drawn before the area volumes (depth-tested against the course only) so they show through the translucent volumes
+		this.drawGravityFlow()
 		
 		this.scene.render(this.viewer.gl, this.viewer.getCurrentCamera())
 		this.sceneAfter.clearDepth(this.viewer.gl)

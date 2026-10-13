@@ -1,6 +1,7 @@
 const { BinaryParser } = require("./binaryParser.js")
 const { BinaryWriter } = require("./binaryWriter.js")
 const { Vec3 } = require("../math/vec3.js")
+const Gravity = require("./gravityField.js")
 
 
 let sectionOrder =
@@ -1148,9 +1149,12 @@ class KmpData
 			node.cameraIndex = 0xff
 			node.routeIndex = 0xff
 			node.enemyIndex = 0xff
+			node.padding = 0
 			node.isRendered = false
 		}
 		this.areaPoints.onCloneNode = (newNode, oldNode) => { cloneProperties(newNode, oldNode, "AREA") }
+		// Gravity path gates link to other AREAs by index
+		this.areaPoints.onRemoveNode = (node, index, nodes) => { Gravity.remapGravityPathLinksAfterRemoval(nodes, index) }
 
 		this.cameras = new NodeGraph()
 		this.firstIntroCam = 0
@@ -1299,6 +1303,7 @@ class NodeGraph
 		this.maxPrevNodes = 1
 		this.onAddNode = () => { }
 		this.onCloneNode = () => { }
+		this.onRemoveNode = () => { }
 		this.findFirstNode = (nodes) => (nodes.length > 0 ? nodes[0] : null)
 	}
 	
@@ -1334,7 +1339,13 @@ class NodeGraph
 				next.node.prev.splice(prevIndex, 1)
 		}
 		
-		this.nodes.splice(this.nodes.findIndex(n => n == node), 1)
+		let index = this.nodes.findIndex(n => n == node)
+		if (index < 0)
+			return
+
+		this.nodes.splice(index, 1)
+		// Lets graphs fix up properties that store node indices (called after the node is gone)
+		this.onRemoveNode(node, index, this.nodes)
 	}
 	
 	
@@ -1423,6 +1434,7 @@ class NodeGraph
 		graph.headerData = this.headerData
 		graph.onAddNode = this.onAddNode
 		graph.onCloneNode = this.onCloneNode
+		graph.onRemoveNode = this.onRemoveNode
 		return graph
 	}
 	

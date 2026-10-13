@@ -6,6 +6,7 @@
     "start": "electron .",
     "build:web": "node web/build.js",
     "start:web": "npm run build:web && node web/serve.js",
+    "test": "node --test",
     "dist": "electron-builder --win",
     "dist-unix": "electron-builder",
     "postinstall": "electron-builder install-app-deps"
