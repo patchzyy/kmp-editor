@@ -90,7 +90,7 @@ class ViewerAreas extends PointViewer
             { str: "Object Group", value: 8 },
             { str: "Object Unload", value: 9 },
             { str: "Fall Boundary", value: 10 },
-            { str: "Gravity Field", value: 11 },
+            { str: "Gravity Field", value: Gravity.GRAVITY_AREA_TYPE },
 		]
 		panel.addSelectionDropdown(selectionGroup, "Type", selectedPoints.map(p => p.type), typeOptions, enabled, multiedit, (x, i) => {
             this.window.setNotSaved()
@@ -366,6 +366,14 @@ class ViewerAreas extends PointViewer
             this.renderers.push(point.rendererArea)
 		}
 
+		// Solid volume of the stretches between linked path gates (model is rebuilt when the gates change)
+		this.pathVolumeKey = null
+		this.pathVolumeRenderer = new GfxNodeRendererTransform()
+			.attach(this.scene.root)
+			.setMaterial(this.viewer.material)
+			.setEnabled(false)
+		this.renderers.push(this.pathVolumeRenderer)
+
 		this.refreshPanels()
 	}
 
@@ -608,8 +616,48 @@ class ViewerAreas extends PointViewer
 	}
 
 
+	// Shows the solid volume between the linked gates of every rendered path chain
+	updatePathVolume(renderedGates)
+	{
+		let nodes = this.data.areaPoints.nodes
+		let gates = new Set([...renderedGates].filter(i => !this.isPointHidden(nodes[i])))
+		let frames = Gravity.getGravityPathGateFrames(nodes)
+		let key = [...gates].map(i =>
+		{
+			let f = frames.get(i)
+			return [i, nodes[i].enemyIndex, f.origin.x, f.origin.y, f.origin.z, f.q.x, f.q.y, f.q.z, f.q.w, f.halfWidth, f.height].join(",")
+		}).join(";")
+
+		if (key !== this.pathVolumeKey)
+		{
+			this.pathVolumeKey = key
+
+			let tris = Gravity.buildGravityPathVolume(nodes, gates)
+			if (tris.length == 0)
+				this.pathVolumeRenderer.setModel(null)
+			else
+			{
+				let builder = new ModelBuilder()
+				for (let [a, b, c] of tris)
+					builder.addTri(Gravity.gameToEditor(a), Gravity.gameToEditor(b), Gravity.gameToEditor(c))
+				
+				this.pathVolumeRenderer.setModel(builder.makeDoubleSided().calculateNormals().makeModel(this.viewer.gl))
+			}
+		}
+
+		this.pathVolumeRenderer
+			.setCustomMatrix(Mat4.identity())
+			.setDiffuseColor([0.35, 0.6, 1, 0.3])
+			.setEnabled(this.pathVolumeKey !== "" && this.pathVolumeRenderer.model != null)
+	}
+
+
 	drawAfterModel()
 	{
+		let nodes = this.data.areaPoints.nodes
+		let pathRendered = Gravity.getGravityPathRenderedGates(nodes)
+		this.updatePathVolume(pathRendered)
+
 		for (let point of this.data.areaPoints.nodes)
 		{
 			let pointHidden = this.isPointHidden(point)
@@ -651,7 +699,7 @@ class ViewerAreas extends PointViewer
             point.rendererArea
                 .setCustomMatrix(this.getAreaMatrix(point))
                 .setDiffuseColor(Gravity.isGravityArea(point) ? [0.35, 0.6, 1, 0.3] : [1, 0.7, 0, 0.5])
-                .setEnabled(!pointHidden && point.isRendered)
+                .setEnabled(!pointHidden && (point.isRendered || pathRendered.has(nodes.indexOf(point))))
 		}
 
 		// Drawn before the area volumes (depth-tested against the course only) so they show through the translucent volumes

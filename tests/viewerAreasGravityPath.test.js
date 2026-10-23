@@ -15,7 +15,7 @@ function makeGate(gamePos, fields = {})
 {
 	return Object.assign({
 		pos: Gravity.gameToEditor(gamePos), rotation: new Vec3(0, 0, 0), scale: new Vec3(1, 1, 1),
-		shape: 0, type: 11, priority: 0, setting1: 1300, setting2: 10,
+		shape: 0, type: Gravity.GRAVITY_AREA_TYPE, priority: 0, setting1: 1300, setting2: 10,
 		cameraIndex: 0xff, routeIndex: 5, enemyIndex: 0xff, selected: false,
 	}, fields)
 }
@@ -223,7 +223,7 @@ test("path links: validity, mode switching and volume fields", () =>
 
 	// Switching to Gravity Field doesn't misread an old route index of 5 as path mode
 	const water = makeGate(new Vec3(0, 0, 0), { type: 3, routeIndex: 5, shape: 1, enemyIndex: 0xff })
-	Gravity.setAreaType(water, 11)
+	Gravity.setAreaType(water, Gravity.GRAVITY_AREA_TYPE)
 	assert.deepEqual([water.routeIndex, water.enemyIndex, water.shape], [0, 1, 1])
 })
 
@@ -239,7 +239,7 @@ test("path links survive KMP save/load, undo clones and AREA deletion", () =>
 	enemy.enemyIndex = 3
 	const g2 = addGate(data, new Vec3(0, 0, 0), { enemyIndex: 4, priority: 3 })
 	const sphere = data.areaPoints.addNode()
-	Gravity.setAreaType(sphere, 11)
+	Gravity.setAreaType(sphere, Gravity.GRAVITY_AREA_TYPE)
 	Gravity.setGravityVolume(sphere, 2)
 	const g4 = addGate(data, new Vec3(0, 0, 10000), { enemyIndex: 5 })
 	const g5 = addGate(data, new Vec3(0, 0, 20000), { enemyIndex: 0xff })
@@ -291,7 +291,7 @@ test("path gate panel: no volume shape, next gate dropdown and extend chain", ()
 	const a = addGate(data, new Vec3(0, 0, 0), { enemyIndex: 2, selected: true })
 	const b = addGate(data, new Vec3(0, 0, 10000))
 	const parallel = data.areaPoints.addNode()
-	Gravity.setAreaType(parallel, 11)
+	Gravity.setAreaType(parallel, Gravity.GRAVITY_AREA_TYPE)
 
 	const { viewer, controls, buttons, texts, isDirty } = makeViewer(data)
 	viewer.refreshPanels()
@@ -386,7 +386,7 @@ test("path guide draws gate rectangles, corkscrew loft edges and a sweeping shee
 	addGate(data, new Vec3(0, 0, 20000), { enemyIndex: 2, rotation: new Vec3(0, 0, 90) })
 	addGate(data, new Vec3(0, 0, 40000), { rotation: new Vec3(0, 0, 180) })
 	const box = data.areaPoints.addNode()
-	Gravity.setAreaType(box, 11)
+	Gravity.setAreaType(box, Gravity.GRAVITY_AREA_TYPE)
 
 	// Pure geometry: half way through the sweep
 	const groups = Gravity.buildGravityPathGuide(data.areaPoints.nodes, { sweepPhase: () => 0.5 })
@@ -432,7 +432,7 @@ test("gravity reset option: per AREA, shared by a whole chain, saved in the AREA
 {
 	const data = new KmpData()
 	const box = data.areaPoints.addNode()
-	Gravity.setAreaType(box, 11)
+	Gravity.setAreaType(box, Gravity.GRAVITY_AREA_TYPE)
 	assert.equal(box.padding, 0)
 	assert.equal(Gravity.getGravityReset(box), 0)
 	const a = addGate(data, new Vec3(0, 0, 0), { enemyIndex: 2 })
@@ -471,7 +471,7 @@ test("gravity camera option: bit 1 of the AREA padding, shared by a whole chain,
 {
 	const data = new KmpData()
 	const box = data.areaPoints.addNode()
-	Gravity.setAreaType(box, 11)
+	Gravity.setAreaType(box, Gravity.GRAVITY_AREA_TYPE)
 	assert.equal(Gravity.getGravityCamera(box), 0)
 	const a = addGate(data, new Vec3(0, 0, 0), { enemyIndex: 2 })
 	const b = addGate(data, new Vec3(0, 0, 10000))
@@ -560,4 +560,30 @@ test("entering a chain anywhere (not through a gate) is detected with the right 
 			assert.ok(hits.some(h => nearVec(h.up, f.y, 2e-3)), "wrong up for a point inside the chain")
 		}
 	}
+})
+
+
+test("rendering the first gate of a chain renders the whole chain and its volume", () =>
+{
+	const data = new KmpData()
+	const a = addGate(data, new Vec3(0, 0, 0))
+	const b = addGate(data, new Vec3(0, 0, 3000))
+	const c = addGate(data, new Vec3(0, 0, 6000))
+	const lone = addGate(data, new Vec3(5000, 0, 0))
+	a.enemyIndex = 1
+	b.enemyIndex = 2
+
+	assert.deepEqual([...Gravity.getGravityPathRenderedGates(data.areaPoints.nodes)], [])
+
+	b.isRendered = true
+	assert.deepEqual([...Gravity.getGravityPathRenderedGates(data.areaPoints.nodes)], [1])
+
+	b.isRendered = false
+	a.isRendered = true
+	assert.deepEqual([...Gravity.getGravityPathRenderedGates(data.areaPoints.nodes)].sort(), [0, 1, 2])
+
+	const nodes = data.areaPoints.nodes
+	assert.equal(Gravity.buildGravityPathVolume(nodes, new Set([0])).length, 0)
+	const tris = Gravity.buildGravityPathVolume(nodes, new Set([0, 1, 2]))
+	assert.equal(tris.length, 2 * 2 * 4 * Gravity.GRAVITY_PATH_SAMPLES)
 })

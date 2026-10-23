@@ -45,8 +45,8 @@ function makeViewer(points, cfg = {})
 test("switching AREA type to/from Gravity Field initializes and clears its fields", () =>
 {
 	const cyl = makeArea({ type: 3, shape: 1, routeIndex: 2, setting1: 7, setting2: 0 })
-	Gravity.setAreaType(cyl, 11)
-	assert.equal(cyl.type, 11)
+	Gravity.setAreaType(cyl, Gravity.GRAVITY_AREA_TYPE)
+	assert.equal(cyl.type, Gravity.GRAVITY_AREA_TYPE)
 	assert.equal(cyl.enemyIndex, Gravity.GravityVolume.Cylinder)
 	assert.equal(cyl.shape, 1)
 	assert.equal(cyl.routeIndex, Gravity.GravityMode.Parallel)
@@ -57,7 +57,7 @@ test("switching AREA type to/from Gravity Field initializes and clears its field
 	// Re-applying the same type keeps user edits
 	cyl.routeIndex = 4
 	cyl.setting1 = 2600
-	Gravity.setAreaType(cyl, 11)
+	Gravity.setAreaType(cyl, Gravity.GRAVITY_AREA_TYPE)
 	assert.equal(cyl.routeIndex, 4)
 	assert.equal(cyl.setting1, 2600)
 
@@ -68,15 +68,26 @@ test("switching AREA type to/from Gravity Field initializes and clears its field
 	assert.equal(cyl.enemyIndex, 0xff)
 
 	const box = makeArea({ shape: 0 })
-	Gravity.setAreaType(box, "11")
+	Gravity.setAreaType(box, String(Gravity.GRAVITY_AREA_TYPE))
 	assert.equal(box.enemyIndex, Gravity.GravityVolume.Box)
 	assert.equal(box.shape, 0)
 })
 
 
+test("type 11 AREAs from other tracks are not gravity fields", () =>
+{
+	// Ported tracks already place type 11 AREAs with their own meaning
+	assert.notEqual(Gravity.GRAVITY_AREA_TYPE, 11)
+	const legacy = makeArea({ type: 11, setting1: 200, routeIndex: 0xff, enemyIndex: 25 })
+	assert.equal(Gravity.isGravityArea(legacy), false)
+	Gravity.setAreaType(legacy, 11)
+	assert.deepEqual([legacy.setting1, legacy.routeIndex, legacy.enemyIndex], [200, 0xff, 25])
+})
+
+
 test("gravity volume keeps the native KMP shape valid", () =>
 {
-	const p = makeArea({ type: 11 })
+	const p = makeArea({ type: Gravity.GRAVITY_AREA_TYPE })
 	Gravity.setGravityVolume(p, 2)
 	assert.equal(p.enemyIndex, 2)
 	assert.equal(p.shape, 1)
@@ -90,7 +101,7 @@ test("gravity volume keeps the native KMP shape valid", () =>
 	assert.equal(p.shape, 1)
 
 	// 0xff = use native shape; mode 0xff = parallel
-	const native = makeArea({ type: 11, shape: 1, enemyIndex: 0xff, routeIndex: 0xff })
+	const native = makeArea({ type: Gravity.GRAVITY_AREA_TYPE, shape: 1, enemyIndex: 0xff, routeIndex: 0xff })
 	assert.equal(Gravity.getGravityVolume(native), 1)
 	assert.equal(Gravity.getGravityMode(native), 0)
 	assert.equal(Gravity.getGravityModeSelection(native), 0)
@@ -105,7 +116,7 @@ test("gravity AREA fields round-trip through KMP save/load and undo clones", () 
 	const gravity = data.areaPoints.addNode()
 	gravity.pos = new Vec3(100, -200, -300)
 	gravity.scale = new Vec3(2, 3, 4)
-	Gravity.setAreaType(gravity, 11)
+	Gravity.setAreaType(gravity, Gravity.GRAVITY_AREA_TYPE)
 	Gravity.setGravityVolume(gravity, 2)
 	gravity.routeIndex = 4
 	gravity.setting1 = 2600
@@ -123,7 +134,7 @@ test("gravity AREA fields round-trip through KMP save/load and undo clones", () 
 	{
 		const loaded = KmpData.convertToWorkingFormat(KmpData.load(source.convertToStorageFormat()))
 		const p = loaded.areaPoints.nodes[0]
-		assert.equal(p.type, 11)
+		assert.equal(p.type, Gravity.GRAVITY_AREA_TYPE)
 		assert.equal(p.shape, 1)
 		assert.equal(p.enemyIndex, 2)
 		assert.equal(p.routeIndex, 4)
@@ -142,7 +153,7 @@ test("gravity volume outline and sweeping outline stay inside the volume", () =>
 	{
 		for (const mode of [0, 1, 2, 3, 4])
 		{
-			const point = makeArea({ type: 11, scale: new Vec3(2, 0.5, 3), routeIndex: mode })
+			const point = makeArea({ type: Gravity.GRAVITY_AREA_TYPE, scale: new Vec3(2, 0.5, 3), routeIndex: mode })
 			Gravity.setGravityVolume(point, volume)
 
 			const outline = Gravity.buildGravityVolumeOutline(point)
@@ -166,7 +177,7 @@ test("sweeping outline moves along the gravity direction", () =>
 	{
 		for (const mode of [0, 1, 2, 3, 4])
 		{
-			const point = makeArea({ type: 11, scale: new Vec3(2, 0.5, 3), routeIndex: mode })
+			const point = makeArea({ type: Gravity.GRAVITY_AREA_TYPE, scale: new Vec3(2, 0.5, 3), routeIndex: mode })
 			Gravity.setGravityVolume(point, volume)
 
 			for (const t of [0.15, 0.4, 0.6, 0.85])
@@ -193,7 +204,7 @@ test("sweeping outline moves along the gravity direction", () =>
 
 test("parallel sweep goes from the top of the drawn AREA volume to its base", () =>
 {
-	const point = makeArea({ type: 11, shape: 1, enemyIndex: 1, routeIndex: 0, pos: new Vec3(1000, 2000, -3000), scale: new Vec3(1, 2, 1) })
+	const point = makeArea({ type: Gravity.GRAVITY_AREA_TYPE, shape: 1, enemyIndex: 1, routeIndex: 0, pos: new Vec3(1000, 2000, -3000), scale: new Vec3(1, 2, 1) })
 	const viewer = Object.create(ViewerAreas.prototype)
 	const m = viewer.getAreaMatrix(point).m
 	const toWorld = (v) => new Vec3(
@@ -216,8 +227,8 @@ test("parallel sweep goes from the top of the drawn AREA volume to its base", ()
 
 test("gravity panel shows mode/volume/strength controls and supports multi-edit", () =>
 {
-	const a = makeArea({ type: 11, shape: 0, enemyIndex: 0, routeIndex: 0, setting1: 1300, setting2: 10, selected: true })
-	const b = makeArea({ type: 11, shape: 1, enemyIndex: 1, routeIndex: 0xff, setting1: 0, setting2: 0, selected: true })
+	const a = makeArea({ type: Gravity.GRAVITY_AREA_TYPE, shape: 0, enemyIndex: 0, routeIndex: 0, setting1: 1300, setting2: 10, selected: true })
+	const b = makeArea({ type: Gravity.GRAVITY_AREA_TYPE, shape: 1, enemyIndex: 1, routeIndex: 0xff, setting1: 0, setting2: 0, selected: true })
 	const { viewer, controls, texts, isDirty } = makeViewer([a, b])
 
 	viewer.refreshPanels()
@@ -260,8 +271,8 @@ test("switching AREAs to Gravity Field through the panel initializes defaults", 
 	viewer.refreshPanels()
 	assert.equal(controls.has("Shape"), true)
 	const onType = controls.get("Type").onchange
-	onType(11, 0)
-	onType(11, 1)
+	onType(Gravity.GRAVITY_AREA_TYPE, 0)
+	onType(Gravity.GRAVITY_AREA_TYPE, 1)
 	assert.deepEqual([a.routeIndex, a.enemyIndex, a.setting1, a.setting2], [0, 1, 1300, 10])
 	assert.deepEqual([b.routeIndex, b.enemyIndex, b.setting1, b.setting2], [0, 0, 1300, 10])
 	assert.equal(controls.has("Volume Shape"), true)
@@ -279,7 +290,7 @@ test("gravity flow animation only runs while gravity guides are visible", () =>
 
 	try
 	{
-		const point = makeArea({ type: 11, enemyIndex: 0, routeIndex: 1, setting1: 1300 })
+		const point = makeArea({ type: Gravity.GRAVITY_AREA_TYPE, enemyIndex: 0, routeIndex: 1, setting1: 1300 })
 		const { viewer } = makeViewer([point], { enableGravityFieldRender: true })
 		let drawn = 0
 		let lineCount = 0

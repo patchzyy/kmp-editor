@@ -1,4 +1,5 @@
-// Gravity Field AREA (type 11) helpers.
+// Gravity Field AREA (type 71 / 0x47) helpers. Type 11 is already used by other tracks,
+// keep in sync with Gravity::AREA_TYPE in rr-pulsar (scripts/check_area_types.py checks for collisions).
 //
 // Field layout (shared with the Pulsar game-side implementation):
 //   shape      : native KMP shape, kept at 0 (box) or 1 (cylinder) for vanilla compatibility
@@ -32,7 +33,7 @@ const { Vec3 } = require("../math/vec3.js")
 const { Mat4 } = require("../math/mat4.js")
 
 
-const GRAVITY_AREA_TYPE = 11
+const GRAVITY_AREA_TYPE = 71
 
 const GRAVITY_RADIUS = 5000
 const GRAVITY_HEIGHT = 10000
@@ -892,6 +893,57 @@ function getGravityPathChains(points)
 }
 
 
+// Indices of the path gates that should be drawn as volumes: every gate with "Render Area" on, plus
+// whole chains whose first gate (the one nothing links to) has it on
+function getGravityPathRenderedGates(points)
+{
+	const rendered = new Set()
+	const linkedTo = new Set(getGravityPathSegments(points).map(([from, to]) => to))
+
+	for (const chain of getGravityPathChains(points))
+	{
+		const chainRendered = chain.some(i => !linkedTo.has(i) && points[i].isRendered)
+		for (const i of chain)
+			if (chainRendered || points[i].isRendered)
+				rendered.add(i)
+	}
+
+	return rendered
+}
+
+
+// Triangles (game space) of the solid volume lofted between every linked pair of the given path gates
+function buildGravityPathVolume(points, gateIndices, samples = GRAVITY_PATH_SAMPLES)
+{
+	const allFrames = getGravityPathGateFrames(points)
+	const tris = []
+
+	for (const [i, j] of getGravityPathSegments(points))
+	{
+		if (!gateIndices.has(i) || !gateIndices.has(j))
+			continue
+
+		const sampled = []
+		for (let k = 0; k <= samples; k++)
+			sampled.push(getGravityPathFrame(allFrames.get(i), allFrames.get(j), k / samples))
+
+		// Walls: bottom, top, left, right
+		for (const [[ax, ay], [bx, by]] of [[[-1, 0], [1, 0]], [[-1, 1], [1, 1]], [[-1, 0], [-1, 1]], [[1, 0], [1, 1]]])
+		{
+			const corner = (f, cx, cy) => f.origin.add(f.x.scale(cx * f.halfWidth)).add(f.y.scale(cy * f.height))
+			for (let k = 0; k < samples; k++)
+			{
+				const a0 = corner(sampled[k], ax, ay), b0 = corner(sampled[k], bx, by)
+				const a1 = corner(sampled[k + 1], ax, ay), b1 = corner(sampled[k + 1], bx, by)
+				tris.push([a0, b0, b1], [a0, b1, a1])
+			}
+		}
+	}
+
+	return tris
+}
+
+
 // Keep path links pointing at the same AREAs after the AREA at removedIndex was removed from points
 function remapGravityPathLinksAfterRemoval(points, removedIndex)
 {
@@ -1083,6 +1135,8 @@ if (module)
 		setGravityPathNext,
 		getGravityPathSegments,
 		getGravityPathChains,
+		getGravityPathRenderedGates,
+		buildGravityPathVolume,
 		remapGravityPathLinksAfterRemoval,
 		extendGravityPathChain,
 		buildGravityPathGateOutline,

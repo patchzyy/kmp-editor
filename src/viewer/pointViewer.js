@@ -5,6 +5,58 @@ const { Mat4 } = require("../math/mat4.js")
 const { Geometry } = require("../math/geometry.js")
 
 
+const DEG = Math.PI / 180
+
+
+// Rotation convention used by KMP files (and mirrored by the editor's guides):
+// R = Rz(rz) * Ry(ry) * Rx(rx), with the point's up on the Y column and its forward on the Z column.
+// The editor stores positions with Y and Z flipped and swapped, so normals are converted first.
+function rotationBasis(rotation)
+{
+	const cx = Math.cos(rotation.x * DEG), sx = Math.sin(rotation.x * DEG)
+	const cy = Math.cos(rotation.y * DEG), sy = Math.sin(rotation.y * DEG)
+	const cz = Math.cos(rotation.z * DEG), sz = Math.sin(rotation.z * DEG)
+
+	return {
+		right:   new Vec3(cz * cy,  sz * cy, -sy),
+		up:      new Vec3(cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx),
+		forward: new Vec3(cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx)
+	}
+}
+
+
+// Tilts a rotation so that its up vector matches the given ground normal (in editor space),
+// keeping the original heading as closely as possible.
+function alignRotationToNormal(rotation, editorNormal)
+{
+	const up = new Vec3(editorNormal.x, -editorNormal.z, -editorNormal.y).normalize()
+	const basis = rotationBasis(rotation)
+
+	let forward = basis.forward.sub(up.scale(basis.forward.dot(up)))
+	if (forward.magn() < 0.0001)
+		forward = basis.right.cross(up)
+	forward = forward.normalize()
+
+	const right = up.cross(forward)
+
+	let rx, ry, rz
+	if (Math.abs(right.z) > 0.99999)
+	{
+		ry = right.z > 0 ? -Math.PI / 2 : Math.PI / 2
+		rx = Math.atan2(-forward.y, up.y)
+		rz = 0
+	}
+	else
+	{
+		ry = -Math.asin(right.z)
+		rx = Math.atan2(up.z, forward.z)
+		rz = Math.atan2(right.y, right.x)
+	}
+
+	return new Vec3(rx / DEG + 0, ry / DEG + 0, rz / DEG + 0)
+}
+
+
 class PointViewer
 {
 	constructor(window, viewer, data)
@@ -21,6 +73,7 @@ class PointViewer
 		this.targetPos = null
 		this.ctrlIsHeld = false
 		this.pendingSingleSelection = null
+		this.lastMoveHit = null
 
 		this.lastAxisHotkey = ""
 		this.snapCollision = this.viewer.cfg.snapToCollision
@@ -285,8 +338,47 @@ class PointViewer
 	}
 	
 	
+	alignSelectedToGround(hit)
+	{
+		if (hit == null)
+			return
+
+		const surfaceNormal = (point) =>
+		{
+			// Probe the surface right under each point so a multi-selection follows curved roads
+			const probeDir = hit.tri.normal.scale(-1)
+			const probe = this.viewer.collision.raycast(point.pos.add(hit.tri.normal.scale(50)), probeDir)
+			return probe != null ? probe.tri.normal : hit.tri.normal
+		}
+
+		for (let point of this.points().nodes)
+		{
+			if (!point.selected || point.rotation == null)
+				continue
+
+			if (point.alignOriginRotation == null)
+				point.alignOriginRotation = point.rotation.clone()
+
+			point.rotation = alignRotationToNormal(point.alignOriginRotation, surfaceNormal(point))
+		}
+
+		this.refreshPanels()
+	}
+
+
 	onKeyDown(ev)
 	{
+		if ((ev.key == "n" || ev.key == "N") && !ev.ctrlKey && !ev.metaKey && !ev.altKey)
+		{
+			if (this.viewer.mouseDown && this.viewer.mouseAction == "move" && this.lastMoveHit != null)
+			{
+				this.window.setNotSaved()
+				this.alignSelectedToGround(this.lastMoveHit)
+				return true
+			}
+			return false
+		}
+
 		if (this.viewer.mouseDown && !ev.ctrlKey && this.viewer.mouseAction == "move")
 		{
 			const setAxisLocks = (s, x, y, z) =>
@@ -536,6 +628,10 @@ class PointViewer
 				
 				point.pos = point.moveOrigin.add(moveVector)
 			}
+
+			this.lastMoveHit = hit
+			if (this.viewer.keysDown["KeyN"])
+				this.alignSelectedToGround(hit)
 			
 			this.refreshPanels()
 		}
@@ -545,6 +641,9 @@ class PointViewer
     onMouseUp(ev, x, y)
 	{
 		this.ctrlIsHeld = false
+		this.lastMoveHit = null
+		for (let point of this.points().nodes)
+			point.alignOriginRotation = null
 
 		if (this.pendingSingleSelection != null)
 		{
