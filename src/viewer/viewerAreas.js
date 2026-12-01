@@ -51,7 +51,8 @@ class ViewerAreas extends PointViewer
 		panel.addText(null, "<strong>Hold Ctrl:</strong> Multiselect")
 
         panel.addCheckbox(null, "Draw rotation guides", this.viewer.cfg.enableRotationRender, (x) => this.viewer.cfg.enableRotationRender = x)
-        panel.addCheckbox(null, "Draw gravity flow guides", this.viewer.cfg.enableGravityFieldRender !== false, (x) => this.viewer.cfg.enableGravityFieldRender = x)
+        if (this.gravityEnabled())
+            panel.addCheckbox(null, "Draw gravity flow guides", this.viewer.cfg.enableGravityFieldRender !== false, (x) => this.viewer.cfg.enableGravityFieldRender = x)
 		panel.addSpacer(null)
 
 		panel.addButton(null, "(A) Select/Unselect All", () => this.toggleAllSelection())
@@ -90,8 +91,10 @@ class ViewerAreas extends PointViewer
             { str: "Object Group", value: 8 },
             { str: "Object Unload", value: 9 },
             { str: "Fall Boundary", value: 10 },
-            { str: "Gravity Field", value: Gravity.GRAVITY_AREA_TYPE },
 		]
+        // Gravity fields are an RR feature; an existing one still shows its type name with RR off
+        if (this.gravityEnabled() || selectedPoints.some(p => Gravity.isGravityArea(p)))
+            typeOptions.push({ str: "Gravity Field", value: Gravity.GRAVITY_AREA_TYPE })
 		panel.addSelectionDropdown(selectionGroup, "Type", selectedPoints.map(p => p.type), typeOptions, enabled, multiedit, (x, i) => {
             this.window.setNotSaved()
             // Switching to/from Gravity Field initializes/clears its mode and volume bytes
@@ -102,7 +105,7 @@ class ViewerAreas extends PointViewer
 
         let selectionType = (enabled && selectedPoints.every(p => Number(p.type) === Number(selectedPoints[0].type)) ? Number(selectedPoints[0].type) : -1)
 
-        if (selectionType == Gravity.GRAVITY_AREA_TYPE)
+        if (selectionType == Gravity.GRAVITY_AREA_TYPE && this.gravityEnabled())
         {
             // Gravity Field: the volume shape replaces the native shape (which is kept as 0/1 for vanilla).
             // Path gates have no volume shape (enemyIndex is their next gate link).
@@ -216,6 +219,9 @@ class ViewerAreas extends PointViewer
 
             case Gravity.GRAVITY_AREA_TYPE:
             {
+                if (!this.gravityEnabled())
+                    break
+
                 // routeIndex holds the field mode here, NOT a route reference
                 panel.addSelectionDropdown(selectionGroup, "Field Mode", selectedPoints.map(p => Gravity.getGravityModeSelection(p)), Gravity.gravityModeOptions, enabled, multiedit, (x, i) => {
                     this.window.setNotSaved()
@@ -347,20 +353,9 @@ class ViewerAreas extends PointViewer
 		
 		for (let point of this.data.areaPoints.nodes)
 		{
-            let areaModel = (Number(point.shape) === 1 ? this.modelAreaCylinder : this.modelAreaBox)
-            if (Gravity.isGravityArea(point))
-            {
-                switch (Gravity.getGravityVolume(point))
-                {
-                    case Gravity.GravityVolume.Box: areaModel = this.modelAreaBox; break
-                    case Gravity.GravityVolume.Cylinder: areaModel = this.modelAreaCylinder; break
-                    case Gravity.GravityVolume.Sphere: areaModel = this.modelAreaSphere; break
-                }
-            }
-
             point.rendererArea = new GfxNodeRendererTransform()
 				.attach(this.scene.root)
-				.setModel(areaModel)
+				.setModel(this.getAreaModel(point))
 				.setMaterial(this.viewer.material)
 				
             this.renderers.push(point.rendererArea)
@@ -382,6 +377,29 @@ class ViewerAreas extends PointViewer
 	{
 		super.destroy()
 		this.stopGravityAnimation()
+	}
+
+
+	// Gravity fields (and everything that draws or edits them) only show with RR features on
+	gravityEnabled()
+	{
+		return !!this.viewer.cfg.enableRrFeatures
+	}
+
+
+	// With RR features off a gravity field is drawn like any other AREA (its native shape)
+	getAreaModel(point)
+	{
+		if (this.gravityEnabled() && Gravity.isGravityArea(point))
+		{
+			switch (Gravity.getGravityVolume(point))
+			{
+				case Gravity.GravityVolume.Box: return this.modelAreaBox
+				case Gravity.GravityVolume.Cylinder: return this.modelAreaCylinder
+				case Gravity.GravityVolume.Sphere: return this.modelAreaSphere
+			}
+		}
+		return (Number(point.shape) === 1 ? this.modelAreaCylinder : this.modelAreaBox)
 	}
 
 
@@ -448,7 +466,7 @@ class ViewerAreas extends PointViewer
 
 	isGravityFlowVisible(point)
 	{
-		return this.viewer.cfg.enableGravityFieldRender !== false && Gravity.isGravityArea(point) && !this.isPointHidden(point)
+		return this.gravityEnabled() && this.viewer.cfg.enableGravityFieldRender !== false && Gravity.isGravityArea(point) && !this.isPointHidden(point)
 	}
 
 
@@ -655,7 +673,8 @@ class ViewerAreas extends PointViewer
 	drawAfterModel()
 	{
 		let nodes = this.data.areaPoints.nodes
-		let pathRendered = Gravity.getGravityPathRenderedGates(nodes)
+		let gravityOn = this.gravityEnabled()
+		let pathRendered = (gravityOn ? Gravity.getGravityPathRenderedGates(nodes) : new Set())
 		this.updatePathVolume(pathRendered)
 
 		for (let point of this.data.areaPoints.nodes)
@@ -697,8 +716,9 @@ class ViewerAreas extends PointViewer
 				.setEnabled(!pointHidden && this.viewer.cfg.enableRotationRender)
 
             point.rendererArea
+                .setModel(this.getAreaModel(point))
                 .setCustomMatrix(this.getAreaMatrix(point))
-                .setDiffuseColor(Gravity.isGravityArea(point) ? [0.35, 0.6, 1, 0.3] : [1, 0.7, 0, 0.5])
+                .setDiffuseColor(gravityOn && Gravity.isGravityArea(point) ? [0.35, 0.6, 1, 0.3] : [1, 0.7, 0, 0.5])
                 .setEnabled(!pointHidden && (point.isRendered || pathRendered.has(nodes.indexOf(point))))
 		}
 

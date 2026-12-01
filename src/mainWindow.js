@@ -329,6 +329,9 @@ class MainWindow
 			{
 				this.cfg.enableRrFeatures = rrFeaturesToggle.checked
 				this.refreshPanels()
+				// Gravity fields are drawn differently with RR features off
+				if (this.viewer != null)
+					this.viewer.render()
 			}
 		}
 	}

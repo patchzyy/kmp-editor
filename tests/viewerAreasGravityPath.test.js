@@ -49,7 +49,7 @@ function makeViewer(data, cfg = {})
 	const viewer = Object.create(ViewerAreas.prototype)
 	Object.assign(viewer, {
 		window,
-		viewer: { cfg: Object.assign({ enableRotationRender: true }, cfg) },
+		viewer: { cfg: Object.assign({ enableRotationRender: true, enableRrFeatures: true }, cfg) },
 		data,
 		hidden: false,
 		gravityAnimFrame: null,

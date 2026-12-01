@@ -32,7 +32,7 @@ function makeViewer(points, cfg = {})
 	const viewer = Object.create(ViewerAreas.prototype)
 	Object.assign(viewer, {
 		window,
-		viewer: { cfg: Object.assign({ enableRotationRender: true }, cfg) },
+		viewer: { cfg: Object.assign({ enableRotationRender: true, enableRrFeatures: true }, cfg) },
 		data: { areaPoints: { nodes: points }, cameras: { nodes: [] }, routes: [] },
 		hidden: false,
 		gravityAnimFrame: null,
@@ -259,6 +259,42 @@ test("gravity panel shows mode/volume/strength controls and supports multi-edit"
 	assert.equal(isDirty(), true)
 	assert.ok(texts.some(t => t.innerHTML.includes("200% of normal gravity")))
 	assert.ok(texts.some(t => t.innerHTML.includes("tube")))
+})
+
+
+test("with RR features off gravity fields are hidden: no type option, controls, guides or volume shapes", () =>
+{
+	const plain = makeArea({ type: 3, selected: true })
+	const field = makeArea({ type: Gravity.GRAVITY_AREA_TYPE, shape: 0, enemyIndex: Gravity.GravityVolume.Sphere, routeIndex: 1, setting1: 1300 })
+	const { viewer, controls } = makeViewer([plain, field], { enableRrFeatures: false, enableGravityFieldRender: true })
+
+	viewer.refreshPanels()
+	assert.equal(controls.has("Draw gravity flow guides"), false)
+	assert.equal(controls.get("Type").options.some(o => o.value === Gravity.GRAVITY_AREA_TYPE), false)
+
+	// An existing field still shows its type name, but none of its controls
+	plain.selected = false
+	field.selected = true
+	controls.clear()
+	viewer.refreshPanels()
+	assert.equal(controls.get("Type").options.some(o => o.value === Gravity.GRAVITY_AREA_TYPE), true)
+	for (const label of ["Volume Shape", "Field Mode", "Strength (x1000, 1300 = normal)", "Gravity Resets", "Camera"])
+		assert.equal(controls.has(label), false, label)
+	assert.equal(controls.has("Shape"), true)
+
+	// Drawn as a plain AREA (native shape), no flow guides
+	Object.assign(viewer, { modelAreaBox: "box", modelAreaCylinder: "cylinder", modelAreaSphere: "sphere", isPointHidden: () => false })
+	assert.equal(viewer.getAreaModel(field), "box")
+	assert.equal(viewer.isGravityFlowVisible(field), false)
+
+	// Turning RR features on brings it all back
+	viewer.viewer.cfg.enableRrFeatures = true
+	controls.clear()
+	viewer.refreshPanels()
+	assert.equal(controls.has("Field Mode"), true)
+	assert.equal(controls.has("Draw gravity flow guides"), true)
+	assert.equal(viewer.getAreaModel(field), "sphere")
+	assert.equal(viewer.isGravityFlowVisible(field), true)
 })
 
 
