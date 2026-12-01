@@ -92,7 +92,9 @@ class CollisionMesh
 	}
 	
 	
-	raycast(origin, dir, margin = 0.000001)
+	// forwardOnly: ignore triangles behind origin (by default the distance is taken absolute)
+	// twoSided: also hit triangles from their back (by default those are culled)
+	raycast(origin, dir, margin = 0.000001, forwardOnly = false, twoSided = false)
 	{
 		if (false)//this.cacheSubdiv != null)
 		{
@@ -145,35 +147,45 @@ class CollisionMesh
 		}
 			
 		
-		return this.raycastTris(origin, dir, this.triangles, margin)
+		return this.raycastTris(origin, dir, this.triangles, margin, forwardOnly, twoSided)
 	}
 	
 	
-	raycastTris(origin, dir, tris, margin = 0.000001)
+	raycastTris(origin, dir, tris, margin = 0.000001, forwardOnly = false, twoSided = false)
 	{
 		let nearestHit = null
 		
 		for (let tri of tris)
 		{
 			const crossP = dir.cross(tri.v1to2)
-			const det = crossP.dot(tri.v1to3)
-			
+			let det = crossP.dot(tri.v1to3)
+
+			// A back face flips every sign below; with twoSided it gets flipped back
+			let sign = 1
 			if (det < margin)
-				continue
-			
+			{
+				if (!twoSided || det > -margin)
+					continue
+				sign = -1
+				det = -det
+			}
+
 			const v1toOrigin = origin.sub(tri.v1)
-			const u = v1toOrigin.dot(crossP)
+			const u = sign * v1toOrigin.dot(crossP)
 			
 			if (u < 0 || u > det)
 				continue
 			
 			const crossQ = v1toOrigin.cross(tri.v1to3)
-			const v = dir.dot(crossQ)
+			const v = sign * dir.dot(crossQ)
 			
 			if (v < 0 || u + v > det)
 				continue
 			
-			const distScaled = Math.abs(tri.v1to2.dot(crossQ) / det)
+			const signedDist = sign * tri.v1to2.dot(crossQ) / det
+			if (forwardOnly && signedDist <= 0)
+				continue
+			const distScaled = Math.abs(signedDist)
 			
 			if (nearestHit == null || distScaled < nearestHit.distScaled)
 			{

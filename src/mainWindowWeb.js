@@ -1301,6 +1301,7 @@ class MainWindow
 		
 		this.noModelLoaded = true
 		this.viewer.setModel(model)
+		this.viewer.collision.isPlaceholder = true  // 3D checkpoints don't snap heights onto it
 		this.viewer.centerView()
 		this.currentKclFilename = null
 		this.currentKclFileHandle = null

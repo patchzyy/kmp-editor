@@ -182,6 +182,20 @@ let format =
 }
 
 
+function floatFromBits(bits)
+{
+	let view = new DataView(new ArrayBuffer(4))
+	view.setUint32(0, bits >>> 0)
+	return view.getFloat32(0)
+}
+
+
+function isNonFiniteBits(bits)
+{
+	return ((bits >>> 0) & 0x7f800000) == 0x7f800000
+}
+
+
 function cloneProperties(newNode, oldNode, sectionId)
 {
 	for (let prop in format[sectionId]) {
@@ -228,6 +242,7 @@ class KmpData
 		for (let i = 0; i < sectionNum; i++)
 			sectionData[sectionOrder[i]] = { headerData: 0x0, entries: [] }
 
+		let seenSections = new Set()
 		for (let sectionOffset of sectionOffsets)
 		{
 			if (sectionOffset < 0 || sectionOffset + headerLenInBytes >= parser.getLength())
@@ -236,6 +251,10 @@ class KmpData
 			parser.seek(sectionOffset + headerLenInBytes)
 			
 			let sectionId = parser.readAsciiLength(4)
+			// Like the game, only the first CKPT counts (a second one would desync the CK3D rows)
+			if (sectionId === "CKPT" && seenSections.has(sectionId))
+				continue
+			seenSections.add(sectionId)
 			let entryNum = parser.readUInt16()
 			let headerData = parser.readUInt16()
 			
@@ -265,8 +284,41 @@ class KmpData
 
 				// RR CKPT trailer: one action byte per checkpoint, following the unchanged 20-byte entries.
 				if (sectionId === "CKPT" && headerData === 0x5252)
+				{
 					for (let point of sectionData[sectionId].entries)
 						point.rrMusic = parser.readByte()
+
+					// Optional RR 3D checkpoint block ("CK3D"), after padding to 4 (relative to the section start)
+					let sectionStart = sectionOffset + headerLenInBytes
+					while ((parser.head - sectionStart) % 4 != 0)
+						parser.readByte()
+
+					// Same bound as the game: the section ends where the next one starts (or at the file end)
+					let sectionEnd = Math.min(parser.getLength(), fileLenInBytes)
+					for (let other of sectionOffsets)
+						if (other + headerLenInBytes > sectionStart && other + headerLenInBytes < sectionEnd)
+							sectionEnd = other + headerLenInBytes
+
+					let ck3dStart = parser.head
+					if (ck3dStart + 8 + entryNum * 0x1c <= sectionEnd &&
+						parser.readUInt32() == 0x434b3344 && parser.readUInt16() == 1 && parser.readUInt16() == entryNum)
+					{
+						sectionData[sectionId].checkpoints3D = true
+						for (let point of sectionData[sectionId].entries)
+						{
+							// The raw words are kept so inf/NaN values (and NaN payloads) survive a save untouched
+							point.raw3D = []
+							for (let k = 0; k < 7; k++)
+								point.raw3D.push(parser.readUInt32() >>> 0)
+							let f = point.raw3D.map(floatFromBits)
+							point.leftY = f[0]
+							point.rightY = f[1]
+							point.up = new Vec3(f[2], f[3], f[4])
+							point.heightAbove = f[5]
+							point.heightBelow = f[6]
+						}
+					}
+				}
 
 				// After reading all GOBJ entries, unpack conditional fields from presence flags
 				if (sectionId === "GOBJ" && entryNum > 0)
@@ -418,6 +470,17 @@ class KmpData
 			node.pos = [new Vec3(kmpPoint.x1, -kmpPoint.z1, 0), new Vec3(kmpPoint.x2, -kmpPoint.z2, 0)]
 			node.type = kmpPoint.type
 			node.rrMusic = kmpPoint.rrMusic || 0
+			if (loadedKmp["CKPT"].checkpoints3D)
+			{
+				// Editor space is (x, -z, -y) of game space, so the game height goes into -pos.z
+				// Non-finite heights end up at 0 in the game too
+				node.pos[0].z = Number.isFinite(kmpPoint.leftY) ? -kmpPoint.leftY : 0
+				node.pos[1].z = Number.isFinite(kmpPoint.rightY) ? -kmpPoint.rightY : 0
+				node.up3D = kmpPoint.up
+				node.heightAbove = kmpPoint.heightAbove
+				node.heightBelow = kmpPoint.heightBelow
+				node.raw3D = kmpPoint.raw3D
+			}
 			node.respawnNode = null
 			node.firstInPath = false
 			node.isRendered = true
@@ -481,7 +544,8 @@ class KmpData
 		data.firstSelectionCam = loadedKmp["CAME"].headerData & 0xff
 		
 		data.isBattleTrack = loadedKmp["ITPT"].entries.length == 0 && loadedKmp["CKPT"].entries.length == 0 && loadedKmp["MSPT"].entries.length > 0
-		
+		data.checkpoints3D = !!loadedKmp["CKPT"].checkpoints3D
+
 		return data
 	}
 	
@@ -740,7 +804,8 @@ class KmpData
 		w.seek(sectionCkptAddr)
 		w.writeAscii(sectionId)
 		w.writeUInt16(checkpointPoints.length)
-		let hasRrMusic = checkpointPoints.some(p => p.rrMusic != 0)
+		// 3D checkpoints always need the RR trailer (music bytes, then the CK3D block)
+		let hasRrMusic = checkpointPoints.some(p => p.rrMusic != 0) || this.checkpoints3D
 		w.writeUInt16(hasRrMusic ? 0x5252 : (this.headerData[sectionId] === 0x5252 ? 0 : this.headerData[sectionId]))
 		for (let i = 0; i < checkpointPoints.length; i++)
 		{
@@ -767,9 +832,33 @@ class KmpData
 		if (hasRrMusic)
 		{
 			for (let p of checkpointPoints)
-				w.writeByte(p.rrMusic)
-			while (w.head % 4 != 0)
+				w.writeByte(p.rrMusic || 0)
+			while ((w.head - sectionCkptAddr) % 4 != 0)
 				w.writeByte(0)
+		}
+		if (this.checkpoints3D)
+		{
+			w.writeUInt32(0x434b3344) // "CK3D"
+			w.writeUInt16(1)
+			w.writeUInt16(checkpointPoints.length)
+			for (let p of checkpointPoints)
+			{
+				let up = p.up3D || new Vec3(0, 1, 0)
+				let values = [-p.pos[0].z, -p.pos[1].z, up.x, up.y, up.z, p.heightAbove, p.heightBelow]
+				for (let k = 0; k < 7; k++)
+				{
+					// A loaded inf/NaN goes back out as the exact same word unless it was edited. Heights
+					// show up as 0 in the editor (that's what the game makes of them), so 0 still counts
+					// as unedited there.
+					let raw = (p.raw3D ? p.raw3D[k] : undefined)
+					let unedited = raw !== undefined && isNonFiniteBits(raw) &&
+						(k < 2 ? values[k] === 0 : Object.is(values[k], floatFromBits(raw)))
+					if (unedited)
+						w.writeUInt32(raw)
+					else
+						w.writeFloat32(values[k])
+				}
+			}
 		}
 		
 		// Write CKPH
@@ -1004,6 +1093,7 @@ class KmpData
 	{
 		this.unhandledSectionData = []
 		this.headerData = {}
+		this.checkpoints3D = false
 		
 		this.startPoints = new NodeGraph()
 		this.startPoints.onAddNode = (node) =>
@@ -1086,6 +1176,9 @@ class KmpData
 			node.respawnIndex = 0
 			node.type = 0xff
 			node.rrMusic = 0
+			node.up3D = null
+			node.heightAbove = 3000
+			node.heightBelow = 1000
 			node.firstInPath = false
 			node.isRendered = true
 		}
@@ -1096,6 +1189,11 @@ class KmpData
 			newNode.respawnIndex = oldNode.respawnIndex
 			newNode.type = oldNode.type
 			newNode.rrMusic = oldNode.rrMusic
+			newNode.up3D = oldNode.up3D ? oldNode.up3D.clone() : null
+			newNode.heightAbove = oldNode.heightAbove
+			newNode.heightBelow = oldNode.heightBelow
+			newNode.raw3D = oldNode.raw3D
+			newNode.heights3D = oldNode.heights3D ? [...oldNode.heights3D] : undefined
 			newNode.firstInPath = oldNode.firstInPath
 			newNode.isRendered = oldNode.isRendered
 		}
@@ -1270,6 +1368,7 @@ class KmpData
 		cloned.cameras = this.cameras.clone()
 		cloned.firstIntroCam = this.firstIntroCam
 		cloned.firstSelectionCam = this.firstSelectionCam
+		cloned.checkpoints3D = this.checkpoints3D
 		
 		for (let route of this.routes)
 		{

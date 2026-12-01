@@ -331,13 +331,15 @@ function setAreaShape(point, shape)
 
 
 // Is a point given in AREA local space (game units, y up) inside the gravity volume?
-function isInsideGravityVolume(point, local)
+// strict: the game's bounds, for anything that has to agree with the game. It only allows for the
+// rounding of the editor's own axes (the guides get a looser tolerance).
+function isInsideGravityVolume(point, local, strict = false)
 {
 	const rx = GRAVITY_RADIUS * Math.abs(point.scale.x)
 	const ry = GRAVITY_RADIUS * Math.abs(point.scale.y)
 	const rz = GRAVITY_RADIUS * Math.abs(point.scale.z)
 	const height = GRAVITY_HEIGHT * Math.abs(point.scale.y)
-	const eps = 1e-6
+	const eps = (strict ? 1e-9 : 1e-6)
 
 	switch (getGravityVolume(point))
 	{
@@ -358,7 +360,8 @@ function isInsideGravityVolume(point, local)
 // Gravity direction (unit vector, AREA local space) at a local point, or null if undefined (on the center/axis).
 function getGravityDirection(point, local)
 {
-	const center = new Vec3(0, GRAVITY_RADIUS * point.scale.y, 0)
+	// The game puts the centre half a height up using |scale.y|, its axes carry no scale sign
+	const center = new Vec3(0, GRAVITY_RADIUS * Math.abs(point.scale.y), 0)
 
 	switch (getGravityMode(point))
 	{
@@ -820,6 +823,67 @@ function getGravityPathSegmentHit(a, b, pos)
 }
 
 
+// Road "up" (unit vector, game space, opposite of gravity) of the gravity fields at a game-space position,
+// or null outside all fields. The highest priority field containing the position wins.
+function getGravityUpAt(points, pos)
+{
+	let best = null
+	let bestPriority = -Infinity
+
+	// Only the fields the game keeps (Gravity.cpp BuildZones): zero-size volumes and zero-width/height
+	// path gates are dropped, and it stops at 64 volumes and 64 gates (in AREA order). Dropped ones
+	// become non-gravity copies so indices (and gate links) stay as they are.
+	const MAX_ZONES = 64
+	let volumeCount = 0
+	let gateCount = 0
+	const kept = points.map(p =>
+	{
+		if (!isGravityArea(p))
+			return p
+		const usable = (isGravityPathGate(p) ?
+			p.scale.x != 0 && p.scale.y != 0 && gateCount++ < MAX_ZONES :
+			p.scale.x != 0 && p.scale.y != 0 && p.scale.z != 0 && volumeCount++ < MAX_ZONES)
+		return (usable ? p : { ...p, type: -1 })
+	})
+	volumeCount = Math.min(volumeCount, MAX_ZONES)
+
+	for (const point of kept)
+	{
+		if (!isGravityArea(point) || isGravityPathGate(point) || Number(point.priority) <= bestPriority)
+			continue
+
+		const axes = getAreaLocalAxes(point)
+		const d = pos.sub(editorToGame(point.pos))
+		const local = new Vec3(d.dot(axes.x), d.dot(axes.y), d.dot(axes.z))
+		if (!isInsideGravityVolume(point, local, true))
+			continue
+
+		// Dead centre of a point/axis field: the game falls back to the AREA's own up
+		const dir = getGravityDirection(point, local)
+		best = (dir == null) ? axes.y : axes.x.scale(-dir.x).add(axes.y.scale(-dir.y)).add(axes.z.scale(-dir.z))
+		bestPriority = Number(point.priority)
+	}
+
+	// Path segments take the zone slots the volumes left, in gate order
+	const frames = getGravityPathGateFrames(kept)
+	const segments = getGravityPathSegments(kept).slice(0, MAX_ZONES - volumeCount)
+	for (const [i, j] of segments)
+	{
+		if (Number(points[i].priority) <= bestPriority)
+			continue
+
+		const hit = getGravityPathSegmentHit(frames.get(i), frames.get(j), pos)
+		if (hit != null && hit.inside)
+		{
+			best = hit.up
+			bestPriority = Number(points[i].priority)
+		}
+	}
+
+	return best
+}
+
+
 // Valid next gate index of the path gate at index, or -1 (end of chain / invalid link)
 function getGravityPathNextIndex(points, index)
 {
@@ -1131,6 +1195,7 @@ if (module)
 		getGravityPathGateFrames,
 		getGravityPathFrame,
 		getGravityPathSegmentHit,
+		getGravityUpAt,
 		getGravityPathNextIndex,
 		setGravityPathNext,
 		getGravityPathSegments,
