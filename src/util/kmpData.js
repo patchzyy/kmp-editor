@@ -1409,10 +1409,13 @@ class NodeGraph
 	
 	addNode()
 	{
+		let hidden = false
 		let node =
 		{
 			next: [],
-			prev: []
+			prev: [],
+			get hidden() { return hidden },
+			set hidden(value) { hidden = value }
 		}
 		
 		this.onAddNode(node)
@@ -1487,6 +1490,36 @@ class NodeGraph
 	}
 	
 	
+	findConnectedPoints(startPoint, endPoint)
+	{
+		let queue = [startPoint]
+		let parent = new Map([[startPoint, null]])
+
+		for (let i = 0; i < queue.length; i++)
+		{
+			let point = queue[i]
+			if (point === endPoint)
+			{
+				let path = []
+				for (let node = point; node != null; node = parent.get(node))
+					path.push(node)
+				return path.reverse()
+			}
+
+			for (let { node } of [...point.next, ...point.prev])
+			{
+				if (node == null || node.hidden === true || parent.has(node))
+					continue
+
+				parent.set(node, point)
+				queue.push(node)
+			}
+		}
+
+		return endPoint === undefined ? queue : null
+	}
+
+
 	clone()
 	{
 		let clonedNodes = []
@@ -1500,6 +1533,8 @@ class NodeGraph
 			}
 			
 			this.onCloneNode(clonedNode, node)
+			// Undo snapshots share the live visibility of each point.
+			Object.defineProperty(clonedNode, "hidden", Object.getOwnPropertyDescriptor(node, "hidden"))
 			
 			clonedNodesMap.set(node, clonedNode)
 			clonedNodes.push(clonedNode)

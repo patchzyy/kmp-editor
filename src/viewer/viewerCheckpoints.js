@@ -681,57 +681,13 @@ class ViewerCheckpoints
 	}
 
 
-	findPathBetweenPoints(startPoint, endPoint)
-	{
-		let queue = [startPoint]
-		let visited = new Set([startPoint])
-		let parent = new Map([[startPoint, null]])
-		
-		while (queue.length > 0)
-		{
-			let point = queue.shift()
-			if (point == endPoint)
-				break
-			
-			let neighbors = []
-			for (let next of point.next)
-				neighbors.push(next.node)
-			for (let prev of point.prev)
-				neighbors.push(prev.node)
-			
-			for (let neighbor of neighbors)
-			{
-				if (neighbor == null || neighbor.hidden === true || visited.has(neighbor))
-					continue
-				
-				visited.add(neighbor)
-				parent.set(neighbor, point)
-				queue.push(neighbor)
-			}
-		}
-		
-		if (!visited.has(endPoint))
-			return null
-		
-		let path = []
-		let cur = endPoint
-		while (cur != null)
-		{
-			path.push(cur)
-			cur = parent.get(cur)
-		}
-		
-		return path.reverse()
-	}
-
-
 	selectBetweenTwoSelectedPoints()
 	{
 		let selectedPoints = this.data.checkpointPoints.nodes.filter(p => p.hidden !== true && (p.selected[0] || p.selected[1]))
 		if (selectedPoints.length != 2)
 			return false
 		
-		let path = this.findPathBetweenPoints(selectedPoints[0], selectedPoints[1])
+		let path = this.data.checkpointPoints.findConnectedPoints(selectedPoints[0], selectedPoints[1])
 		if (path == null)
 			return false
 		

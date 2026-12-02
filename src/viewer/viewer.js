@@ -26,6 +26,22 @@ class Viewer
 		this.data = data
 		
 		this.canvas = canvas
+		this.circleSelect = document.createElement("div")
+		this.circleSelect.hidden = true
+		Object.assign(this.circleSelect.style, {
+			position: "fixed",
+			pointerEvents: "none",
+			zIndex: "1",
+			border: "1px dashed white",
+			borderRadius: "50%",
+			boxSizing: "border-box",
+			boxShadow: "0 0 0 1px black",
+			transform: "translate(-50%, -50%)"
+		})
+		document.body.appendChild(this.circleSelect)
+		this.circleRadius = 25
+		this.circleSelection = null
+		this.lastPointerEvent = null
 		this.canvas.onresize = () => this.resize()
 		this.canvas.onmousedown = (ev) => this.onMouseDown(ev)
 		document.addEventListener("mousemove", (ev) => this.onMouseMove(ev))
@@ -38,6 +54,9 @@ class Viewer
 		globalThis.window.addEventListener("blur", () =>
 		{
 			this.keysDown = {}
+			this.circleSelect.hidden = true
+			this.lastPointerEvent = null
+			this.setCursor("default")
 			this.stopFlyMovementLoop()
 		})
 		
@@ -198,6 +217,12 @@ class Viewer
 	
 	setSubviewer(subviewer)
 	{
+		if (!this.circleSelect.hidden)
+		{
+			this.circleSelect.hidden = true
+			this.setCursor("default")
+		}
+
 		if (this.currentSubviewer != null && this.currentSubviewer != subviewer)
 		{
 			this.currentSubviewer.destroy()
@@ -235,6 +260,9 @@ class Viewer
 	
 	render()
 	{
+		if (!this.circleSelect.hidden)
+			this.circleSelect.style.width = this.circleSelect.style.height = this.circleRadius * 2 + "px"
+
 		// Cache camera position
 		this.cachedCameraPos = this.cameraFocus.add(this.getCameraEyeOffset())
 		
@@ -461,6 +489,56 @@ class Viewer
 	onKeyDown(ev)
 	{
 		this.keysDown[ev.code] = true
+
+		if (!this.circleSelect.hidden)
+		{
+			if (ev.key == "Escape" || ev.key == "Enter")
+			{
+				this.circleSelect.hidden = true
+				this.setCursor("default")
+			}
+			else if (ev.code == "NumpadAdd" || ev.code == "NumpadSubtract")
+			{
+				this.circleRadius = Math.max(1, this.circleRadius + Math.ceil(this.circleRadius * 0.1) * (ev.code == "NumpadAdd" ? 1 : -1))
+				this.render()
+			}
+			ev.preventDefault()
+			return
+		}
+
+		let key = ev.key.toLowerCase()
+		let subviewer = this.currentSubviewer
+		if ((key == "c" || key == "l") && !ev.ctrlKey && !ev.metaKey && !ev.altKey &&
+			!this.mouseDown && this.lastPointerEvent != null && subviewer?.getHoveringOverElement &&
+			!ev.target.matches("input, textarea, select, [contenteditable]"))
+		{
+			ev.preventDefault()
+			if (key == "c")
+			{
+				this.circleSelection = null
+				this.circleSelect.hidden = false
+				this.onMouseMove(this.lastPointerEvent)
+				this.render()
+			}
+			else
+			{
+				let mouse = this.getMousePosFromEvent(this.lastPointerEvent)
+				let ray = this.getScreenRay(mouse.x, mouse.y)
+				let hit = this.collision.raycast(ray.origin, ray.direction)
+				let hovered = subviewer.getHoveringOverElement(this.getCurrentCameraPosition(), ray, hit?.distScaled ?? 1000000)
+				if (hovered != null)
+				{
+					let checkpoints = subviewer instanceof ViewerCheckpoints
+					let points = checkpoints ? this.data.checkpointPoints : subviewer.points()
+					for (let point of points.findConnectedPoints(checkpoints ? hovered.point : hovered))
+						point.selected = checkpoints ? [true, true] : true
+
+					subviewer.refreshPanels()
+					this.render()
+				}
+			}
+			return
+		}
 		
 		if (ev.repeat == undefined)
 			this.window.setUndoPoint()
@@ -503,6 +581,23 @@ class Viewer
 	
 	onMouseDown(ev)
 	{
+		this.lastPointerEvent = ev
+		if (!this.circleSelect.hidden)
+		{
+			ev.preventDefault()
+			if (ev.button == 2)
+			{
+				this.circleSelect.hidden = true
+				this.setCursor("default")
+			}
+			else if (ev.button == 0 || ev.button == 1)
+			{
+				this.circleSelection = ev.button == 0 && !ev.shiftKey
+				this.onMouseMove(ev)
+			}
+			return
+		}
+
 		//ev.preventDefault()
 		this.window.setUndoPoint()
 		
@@ -582,7 +677,65 @@ class Viewer
 	
 	onMouseMove(ev)
 	{
+		let overCanvas = ev.target === this.canvas
+		this.lastPointerEvent = overCanvas ? ev : null
 		let mouse = this.getMousePosFromEvent(ev)
+		if (!this.circleSelect.hidden)
+		{
+			this.circleSelect.style.visibility = overCanvas ? "visible" : "hidden"
+			if (!overCanvas)
+				return
+
+			this.setCursor("crosshair")
+			this.circleSelect.style.left = ev.clientX + "px"
+			this.circleSelect.style.top = ev.clientY + "px"
+			if (this.circleSelection === null)
+				return
+
+			let subviewer = this.currentSubviewer
+			let checkpoints = subviewer instanceof ViewerCheckpoints
+			let points = checkpoints ? this.data.checkpointPoints : subviewer.points()
+			let changed = false
+			for (let point of points.nodes)
+			{
+				if (point.hidden === true || (checkpoints && !point.isRendered &&
+					!point.prev.some(p => p.node.isRendered && p.node.hidden !== true)))
+					continue
+
+				let positions = checkpoints ? point.pos : [point.pos]
+				for (let i = 0; i < positions.length; i++)
+				{
+					let selected = checkpoints ? point.selected[i] : point.selected
+					if (selected === this.circleSelection)
+						continue
+
+					let pos = positions[i]
+					let screen = this.pointToScreen(pos)
+					if (screen.w <= 0 || screen.z < -1 || screen.z > 1 ||
+						screen.x < 0 || screen.x >= this.width || screen.y < 0 || screen.y >= this.height ||
+						Math.hypot(screen.x - mouse.x, screen.y - mouse.y) > this.circleRadius)
+						continue
+
+					let ray = this.getScreenRay(screen.x, screen.y)
+					let hit = this.collision.raycast(ray.origin, ray.direction, undefined, true)
+					if (hit != null && pos.sub(ray.origin).magn() >= hit.distScaled + 1000)
+						continue
+
+					if (checkpoints)
+						point.selected[i] = this.circleSelection
+					else
+						point.selected = this.circleSelection
+					changed = true
+				}
+			}
+			if (changed)
+			{
+				subviewer.refreshPanels()
+				this.render()
+			}
+			return
+		}
+
 		let ray = this.getScreenRay(mouse.x, mouse.y)
 		let cameraPos = this.getCurrentCameraPosition()
 		
@@ -660,6 +813,18 @@ class Viewer
 	
 	onMouseUp(ev)
 	{
+		if (ev.type == "mouseleave")
+		{
+			this.lastPointerEvent = null
+			this.circleSelect.style.visibility = "hidden"
+		}
+
+		if (!this.circleSelect.hidden)
+		{
+			this.circleSelection = null
+			return
+		}
+
 		if (!this.mouseDown)
 			return
 		
@@ -679,6 +844,14 @@ class Viewer
 	
 	onMouseWheel(ev)
 	{
+		if (!this.circleSelect.hidden)
+		{
+			ev.preventDefault()
+			this.circleRadius = Math.max(1, this.circleRadius + Math.ceil(this.circleRadius * 0.1) * Math.sign(ev.deltaY))
+			this.render()
+			return
+		}
+
 		if (ev.deltaY > 0)
 			this.cameraDist = Math.min(500000, this.cameraDist * 1.25)
 
